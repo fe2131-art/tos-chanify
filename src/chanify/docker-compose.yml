@@ -1,0 +1,101 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Chanify 1.5.2 is a self-hosted push notification server
+    # for iOS, macOS and watchOS, by the Chanify authors,
+    # packaged unmodified from the official Docker Hub image
+    # wizjin/chanify:1.5.2 (version-pinned for amd64 and
+    # arm64, verified from the Docker Hub API), not latest.
+    # Licence: MIT (upstream LICENSE bundled verbatim as
+    # upstream-LICENSE.txt). The Chanify name belongs to its
+    # upstream authors and is not used to endorse this
+    # package; this app is not affiliated with or endorsed
+    # by the Chanify authors.
+    # This package runs a stateful (serverful) node: device
+    # tokens and messages are stored on this NAS only, no
+    # MySQL is needed, and notifications go directly to
+    # Apple Push Notification service (APNs). The serverless
+    # mode (which relays through api.chanify.net and needs a
+    # --secret) is not used.
+    image: wizjin/chanify:1.5.2
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # The app data folder is mounted as /data: the SQLite
+    # database (/data/chanify.db), the generated node config
+    # (/data/chanify.yml, mode 600), the web admin password
+    # (/data/.chanify-admin-password, mode 600), plugins
+    # (/data/plugin) and message files (/data/files) live
+    # there. Deleting the app data folder deletes the node
+    # identity, all users, tokens and stored files.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__:/data
+    # Single published port: host 19094 to container 8080,
+    # the node page with the QR code for the iOS app, the
+    # /v1/sender push API, /rest/v1/info and the /admin web
+    # administration page.
+    ports:
+      - "19094:8080"
+    # No secret is packaged here. The web admin password is
+    # generated once at first start by the entrypoint script
+    # below and stored in the app data folder (mode 600).
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+    # The upstream entrypoint is replaced on purpose. The
+    # server stores its data under ~/.chanify by default,
+    # which is /root/.chanify and not writable by a
+    # non-root user, and the web admin password must be set
+    # in a config file. This script creates the node config
+    # once (/data/chanify.yml, mode 600) with a random
+    # 32-character web admin password, also saved to
+    # /data/.chanify-admin-password (mode 600) so the owner
+    # can read it, and reuses both on every restart. It
+    # then starts a stateful node with the data path, plugin
+    # path and name fixed to the app data folder. The owner
+    # can edit /data/chanify.yml afterwards, for example to
+    # set server.endpoint to this NAS address so the QR code
+    # works, or to disable user registration after the first
+    # iPhone is bound; the file is not overwritten.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        mkdir -p /data/plugin
+        CONFIG=/data/chanify.yml
+        if [ ! -f "$CONFIG" ]; then
+          ADMIN_PASS=$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32)
+          printf 'server:\n    host: 0.0.0.0\n    port: 8080\n    name: Chanify\n    datapath: /data\n    pluginpath: /data/plugin\n    register:\n        enable: true\n    web_admin:\n        password: %s\n' "$ADMIN_PASS" > "$CONFIG"
+          chmod 600 "$CONFIG"
+          printf '%s\n' "$ADMIN_PASS" > /data/.chanify-admin-password
+          chmod 600 /data/.chanify-admin-password
+        fi
+        exec /usr/local/bin/chanify --config /data/chanify.yml serve --host 0.0.0.0 --port 8080 --datapath /data --pluginpath /data/plugin --name Chanify
+    # Runs as the unprivileged user 1000:1000. The image
+    # ships no USER directive (upstream runs as root), so
+    # the user is set here; the binary is world-readable
+    # and executable, and the server only writes inside the
+    # app data folder (/data), which the TOS installer owns
+    # to this user. No root exemption is needed.
+    user: "1000:1000"
+    # Healthcheck: the /health endpoint answers 200 with
+    # {"health":true} once the server is up. The image is
+    # Alpine-based and ships busybox wget and no curl.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    # Third-party API disclosure: in stateful mode this
+    # node sends notifications directly to Apple Push
+    # Notification service (APNs) for bound iOS, macOS and
+    # watchOS devices; no message content or device token
+    # is sent to api.chanify.net, which is only used when
+    # the serverless mode is chosen (it is not used here).
+    # No telemetry, no update check, no other outbound calls.
+
+x-app-meta:
+  web:
+    port: 19094
+    protocol: http
